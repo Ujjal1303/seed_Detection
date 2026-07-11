@@ -1,0 +1,76 @@
+# ==============================================================================
+# HybridSeedNet — Default Configuration
+# Override any of these on the CLI, e.g.:
+#   hsn-train --config configs/default.yaml --set training.batch_size=64
+# or copy this file and pass --config configs/my_run.yaml
+# ==============================================================================
+
+seed: 42
+
+data:
+  raw_csv: "dataset/dataset.csv"          # used by preprocess step only
+  raw_dir: "dataset"                      # used by preprocess step only
+  processed_dir: "./dataset_processed"    # train/val/test ImageFolder root
+  img_size: 224
+  splits:
+    train: 0.8
+    val: 0.1
+    test: 0.1
+  # Leave empty to auto-detect from dataset_processed/train at runtime
+  class_names: []
+
+dataloader:
+  batch_size: 32
+  num_workers: 4
+  pin_memory: true
+
+augmentation:
+  horizontal_flip_p: 0.5
+  vertical_flip_p: 0.3
+  rotation_degrees: 30
+  color_jitter:
+    brightness: 0.3
+    contrast: 0.3
+    saturation: 0.2
+    hue: 0.1
+  grayscale_p: 0.1
+
+model:
+  backbone: "mobilenet_v2"
+  pretrained: true
+  freeze_layers: 10     # number of backbone feature blocks frozen initially
+  use_cbam: true
+  cbam_reduction_ratio: 16
+  cbam_spatial_kernel: 7
+  use_mish: true
+  dropout1: 0.4
+  dropout2: 0.2
+
+training:
+  device: "auto"        # "auto" | "cuda" | "cpu"
+  max_epochs: 100
+  lr_init: 1.0e-3
+  lr_finetune_factor: 0.1   # LR multiplier applied when backbone is unfrozen
+  unfreeze_epoch: 11         # epoch at which full fine-tuning begins
+  weight_decay: 0.01
+  grad_clip_norm: 1.0
+  patience: 15               # early stopping patience (val loss)
+  use_class_weights: true    # inverse-frequency class weighting in the loss
+  scheduler:
+    type: "cosine_warm_restarts"
+    t0: 10
+    t_mult: 2
+    eta_min: 1.0e-6
+
+checkpoint:
+  dir: "./outputs/checkpoints"
+  best_weights_name: "best_hybridseednet.pth"
+  full_checkpoint_name: "hybridseednet_checkpoint.pth"
+
+logging:
+  output_dir: "./outputs"
+  log_file: "train.log"
+
+gradcam:
+  target_layer: "backbone.-1.0"   # final Conv2d of the backbone's last Conv2dNormActivation block
+  overlay_alpha: 0.6

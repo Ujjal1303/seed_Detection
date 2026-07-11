@@ -1,0 +1,18 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# Data & outputs — regenerated, not checked in
+dataset/
+dataset_processed/
+outputs/
+*.pth
+
+# OS/editor cruft
+.DS_Store
+.idea/
+.vscode/
