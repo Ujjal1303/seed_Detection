@@ -1,76 +1,246 @@
 # ==============================================================================
-# HybridSeedNet — Default Configuration
-# Override any of these on the CLI, e.g.:
-#   hsn-train --config configs/default.yaml --set training.batch_size=64
+# HybridSeedNet v2 — Default Configuration
+#
+# Override any leaf value on the CLI:
+#   hsn-train --config configs/default.yaml --set training.max_epochs=40
 # or copy this file and pass --config configs/my_run.yaml
 # ==============================================================================
 
 seed: 42
+experiment_name: "default"          # used to namespace outputs/ and checkpoints
 
+# ------------------------------------------------------------------------------
+# Data
+# ------------------------------------------------------------------------------
 data:
-  raw_csv: "dataset/dataset.csv"          # used by preprocess step only
-  raw_dir: "dataset"                      # used by preprocess step only
-  processed_dir: "./dataset_processed"    # train/val/test ImageFolder root
+  raw_csv: "dataset/dataset.csv"          # manifest, used by hsn-preprocess only
+  raw_dir: "dataset"                      # raw image root, preprocess only
+  processed_dir: "./dataset_processed"    # ImageFolder tree used for training
   img_size: 224
+
+  # "grouped"      capture-burst + perceptual-hash groups are assigned whole to
+  #                a split. Leakage-free; this is the protocol for all reported results.
+  # "legacy_random" row-level stratified random split (the original v1 protocol).
+  #                Retained ONLY to quantify the leakage; never cite its numbers.
+  split_strategy: "grouped"
+
   splits:
     train: 0.8
     val: 0.1
     test: 0.1
+
+  # ---- Cleaning (stage 2) ----------------------------------------------------
+  cleaning:
+    # drop  = keep one copy per content hash, drop the rest, log the conflict
+    # keep_all = retain every file (leaves contradictory labels in place)
+    duplicate_policy: "drop"
+
+  # ---- Group construction (stage 4) -----------------------------------------
+  grouping:
+    # Strictly consecutive camera frame numbers form one capture burst.
+    # 1 -> 70 groups on this dataset, every class spans >= 6 groups.
+    # Raising this collapses groups (3 -> 17 groups) and can strand a class.
+    max_frame_gap: 1
+    # Hamming distance (<= 64 bits) below which two images are merged into the
+    # same group even if a skipped frame separated them.
+    #
+    # Threshold choice is a measured trade-off on this dataset, not a guess. After
+    # cleaning there are 3303 images, 70 frame bursts, and only 9 image pairs at
+    # distance <= 1, 141 at <= 2, 510 at <= 4. Grouping connectivity steps up:
+    #
+    #   T=1 -> largest indivisible block 300 imgs (fits a 10% split of 330)
+    #   T=2 -> 604 imgs; T=3 -> 604 imgs
+    #   T=4 -> 1245 imgs, i.e. 3.8x an entire test split
+    #
+    # T=4 still works because that 1245-image block contains six classes, so it can
+    # only sit in train while the rare classes it does *not* cover supply val/test.
+    # See docs/DATASET.md for the full feasibility table.
+    phash_merge_distance: 4
+    # --- how far pHash may pull single images into foreign capture bursts -------
+    # Unbounded transitive closure percolates: at T=4 one component swallows 2336
+    # of 3303 images, which destroys the split. These caps keep it bounded; the
+    # leftover cross-group links are then closed by coalescing whole groups, which
+    # never fragments a frame burst.
+    max_phash_merged_group: 60
+    max_phash_moves_per_image: 3
+    phash_merge_passes: 4
+    # --- split search (simulated annealing) ------------------------------------
+    # Annealing steps per restart and the number of independent restarts. Deltas
+    # are computed incrementally over the cells a group actually touches, so this
+    # is cheap: ~28s once, during preprocessing.
+    split_sa_steps: 200000
+    split_sa_restarts: 20
+    split_sa_temp_start: 2.0
+    split_sa_temp_end: 0.01
+
+  # ---- Leakage audit (stage 6) ----------------------------------------------
+  # Threshold 5 is the protocol's assertion. It is free: per docs/DATASET.md the
+  # near-duplicate pair count is 510 at both <=4 and <=5, and the largest
+  # indivisible group is 1245 images at both, so raising 4 -> 5 changes no
+  # grouping and no split. It only makes the audit strictly harder to pass.
+  leaking:
+    phash_leak_distance: 5   # cross-split pairs at or below this are violations
+    fail_on_leak: true       # abort instead of writing a contaminated split
+
   # Leave empty to auto-detect from dataset_processed/train at runtime
   class_names: []
 
+# ------------------------------------------------------------------------------
+# Dataloading
+# ------------------------------------------------------------------------------
 dataloader:
   batch_size: 32
-  num_workers: 4
+  num_workers: 8
   pin_memory: true
+  drop_last: false
+  # Keep workers alive across epochs; see datasets.build_dataloaders for the
+  # ~45s/epoch it saves. Fingerprinted as part of this section: worker lifetime
+  # (like worker count) changes the augmentation RNG stream, so it is pinned
+  # here rather than left to whatever a caller passes.
+  persistent_workers: true
 
+# ------------------------------------------------------------------------------
+# Augmentation — train only; val/test use Resize + ToTensor + Normalize
+# ------------------------------------------------------------------------------
 augmentation:
+  use_randaugment: true
+  randaugment:
+    num_ops: 2
+    magnitude: 9
+  random_erasing_p: 0.25
+  erasing_scale: [0.02, 0.2]
   horizontal_flip_p: 0.5
-  vertical_flip_p: 0.3
   rotation_degrees: 30
+  # Vertical flips are disabled: seeds are photographed lying on a surface, so a
+  # vertical flip produces images that do not occur naturally.
+  vertical_flip_p: 0.0
   color_jitter:
     brightness: 0.3
     contrast: 0.3
     saturation: 0.2
-    hue: 0.1
-  grayscale_p: 0.1
+    hue: 0.05
+  # Colour carries most of the Good/Bad signal; greyscaling destroyed it.
+  grayscale_p: 0.0
 
+# ------------------------------------------------------------------------------
+# Model
+# ------------------------------------------------------------------------------
 model:
-  backbone: "mobilenet_v2"
+  # "hybridseednet_v2"     proposed dual-stream model with gated fusion
+  # "hybridseednet_v1"     original single-stream CBAM+Mish model (kept for comparison)
+  # any key in models.factory.BASELINE_NAMES for a baseline
+  name: "hybridseednet_v2"
   pretrained: true
-  freeze_layers: 10     # number of backbone feature blocks frozen initially
-  use_cbam: true
+  num_classes: null            # null -> inferred from the dataset
+
+  # ---- Backbone (shared by v1 and v2) ---------------------------------------
+  backbone: "mobilenet_v2"
+  freeze_layers: 10            # feature blocks frozen during phase 1
+  use_cbam: true               # CBAM applied to the fused feature map
+  use_mish: true
   cbam_reduction_ratio: 16
   cbam_spatial_kernel: 7
-  use_mish: true
   dropout1: 0.4
   dropout2: 0.2
+  head_hidden: 512
+  label_smoothing: 0.1
 
+  # ---- HybridSeedNet v2 -----------------------------------------------------
+  # These eight switches are the ablation axes. Each one is independently
+  # toggleable so training/ablation.py can turn exactly one off per run.
+  v2:
+    use_multi_tap: true        # tap MobileNetV2 at stride 16 as well as stride 32
+    use_texture_stream: true   # TexturePyramid second-order statistics branch
+    use_global_branch: true    # globally pooled bottleneck descriptor for the head
+    use_gated_fusion: true     # per-pixel gate vs plain sum
+    use_cbam: true
+    use_mish: true
+    use_dual_head: true        # two heads summed, vs one
+    texture_features: 256      # width of the texture descriptor vector
+    texture_local_channels: 64 # width inside the texture conv stack
+    global_features: 128       # width of the global-context descriptor
+    global_hidden: 256         # bottleneck width inside the global branch
+    fusion_channels: 256       # common width all taps are aligned to
+  # model.label_smoothing above is the 8th axis.
+
+# ------------------------------------------------------------------------------
+# Training
+# ------------------------------------------------------------------------------
 training:
-  device: "auto"        # "auto" | "cuda" | "cpu"
-  max_epochs: 100
-  lr_init: 1.0e-3
-  lr_finetune_factor: 0.1   # LR multiplier applied when backbone is unfrozen
-  unfreeze_epoch: 11         # epoch at which full fine-tuning begins
+  device: "cuda"                # "auto" | "cuda" | "cpu"
+  seeds: [42, 1337, 2024]       # repeated experiments; report mean +/- std
+  max_epochs: 30
+  lr_init: 5.0e-4
+  lr_finetune_factor: 0.1       # LR multiplier applied when the backbone unfreezes
+  unfreeze_epoch: 11            # epoch at which full fine-tuning begins
   weight_decay: 0.01
   grad_clip_norm: 1.0
-  patience: 15               # early stopping patience (val loss)
-  use_class_weights: true    # inverse-frequency class weighting in the loss
+  patience: 10                  # early stopping patience, monitored on val macro-F1
+  use_class_weights: true       # inverse-frequency class weighting
+  # Numeric precision of the training compute.
+  #
+  # "bf16" runs the forward pass under autocast. Model weights, the AdamW state
+  # and every reported metric stay fp32: autocast only changes how the matmuls
+  # are computed, and it is a context manager, so it cannot leak into
+  # evaluate_full()/get_predictions(). bf16 shares fp32's exponent range, so no
+  # GradScaler is needed — unlike fp16 there is no loss-scale underflow and no
+  # silently-skipped optimizer step.
+  #
+  # The benefit is memory: MaxViT-T needs 9.58 GB at batch 32 in fp32 (it does
+  # not fit an 8 GB card) but 5.62 GB in bf16, which is what makes a single
+  # unified batch_size work for every model in the registry.
+  precision: "bf16"             # "bf16" | "fp32"
+  # fp32 matmul precision. "high" routes fp32 matmuls through TF32 tensor cores
+  # (~8x throughput, 10-bit mantissa); "highest" is IEEE fp32. bf16 matmuls are
+  # unaffected either way — this only governs the fp32 paths, i.e. evaluation,
+  # bootstrap and any run with precision: "fp32".
+  matmul_precision: "high"      # "high" (TF32) | "highest" (IEEE fp32)
+  # label smoothing lives under model.label_smoothing so it is one of the eight
+  # ablation axes and applies identically to every model.
   scheduler:
     type: "cosine_warm_restarts"
     t0: 10
     t_mult: 2
     eta_min: 1.0e-6
 
+# ------------------------------------------------------------------------------
+# Evaluation
+# ------------------------------------------------------------------------------
+evaluation:
+  bootstrap_iterations: 2000     # for 95% CI on test metrics
+  confidence_level: 0.95
+
+# ------------------------------------------------------------------------------
+# Checkpoints / logging / figures
+# ------------------------------------------------------------------------------
 checkpoint:
   dir: "./outputs/checkpoints"
-  best_weights_name: "best_hybridseednet.pth"
-  full_checkpoint_name: "hybridseednet_checkpoint.pth"
+  best_weights_name: "best.pth"
+  full_checkpoint_name: "full.pth"
+  # Per-epoch, full-state checkpoints (weights, optimiser, scheduler, best-so-far,
+  # early-stopping counters, history, RNG) go to <dir>/<tag>/epoch/epoch_NNNN.pth.
+  # They make a run resumable after a crash or power cut: re-issuing the same
+  # command continues from the newest one instead of restarting. The window is
+  # pruned as it goes, so disk use is bounded by keep_epoch_checkpoints * state.
+  keep_epoch_checkpoints: 3   # newest N kept; 0 disables per-epoch checkpointing
+  resume: true                # false -> always start from scratch (as --rerun does)
 
 logging:
   output_dir: "./outputs"
-  log_file: "train.log"
+  log_file: "train.log"         # single-run log; multi-seed runs write per-run files
+
+figures:
+  dir: "./outputs/figures"
+  results_dir: "./outputs/results"
+  gradcam_dir: "./outputs/figures/gradcam"
 
 gradcam:
-  target_layer: "backbone.-1.0"   # final Conv2d of the backbone's last Conv2dNormActivation block
-  overlay_alpha: 0.6
+  # Dotted path resolved against the model. "auto" picks the highest-resolution
+  # conv feature map that still feeds the classifier: for v2 that is tap_blocks.0
+  # (14x14), for v1 the backbone output (7x7). Prefer 14x14 over 7x7 — a 7x7 map
+  # upsampled to 224px is very coarse, and the CLI logs the resolved resolution so
+  # a coarse map is visible rather than implied to be pixel-precise.
+  target_layer: "auto"
+  overlay_alpha: 0.5
+  method: "gradcam"             # "gradcam" | "gradcam++"
+  samples_per_class: 4

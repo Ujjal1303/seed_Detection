@@ -82,3 +82,20 @@ def load_config(path: str | Path, overrides: Iterable[str] | None = None) -> Con
         _apply_override(raw, key.strip(), _parse_value(value.strip()))
 
     return _wrap(raw)
+
+
+def apply_overrides(cfg: Config | dict, overrides: dict[str, Any]) -> Config:
+    """Return a **copy** of ``cfg`` with dotted keys set to already-parsed values.
+
+    Used by the ablation to derive one variant per axis from the same base
+    config. The copy is deep, so variants cannot leak settings into each other
+    and the caller's config is never mutated. ``overrides`` maps dotted paths to
+    Python values (``{"model.v2.use_cbam": False}``), unlike
+    :func:`load_config`, which takes unparsed ``"key=value"`` strings.
+    """
+    import copy
+
+    merged = copy.deepcopy(dict(cfg))
+    for dotted, value in overrides.items():
+        _apply_override(merged, dotted, value)
+    return _wrap(merged)

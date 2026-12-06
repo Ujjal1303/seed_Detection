@@ -61,18 +61,30 @@ def build_datasets(cfg):
 
 def build_dataloaders(cfg, train_dataset, val_dataset, test_dataset):
     dl_cfg = cfg.dataloader
+    # A fresh iterator rebuilds its worker processes, and on Windows that means
+    # re-importing torch in every one before the first batch arrives: ~45s of an
+    # epoch spent at 0/80 (train) and again at 0/11 (val), GPU idle. Keeping the
+    # workers alive pays that once per loader instead. ``num_workers=0`` has no
+    # workers to keep and DataLoader rejects the option outright, so it is
+    # ignored there rather than raising on a legitimate single-process config.
+    persistent = bool(dl_cfg.num_workers) and bool(
+        getattr(dl_cfg, "persistent_workers", False)
+    )
 
     train_loader = DataLoader(
         train_dataset, batch_size=dl_cfg.batch_size, shuffle=True,
         num_workers=dl_cfg.num_workers, pin_memory=dl_cfg.pin_memory,
+        persistent_workers=persistent,
     )
     val_loader = DataLoader(
         val_dataset, batch_size=dl_cfg.batch_size, shuffle=False,
         num_workers=dl_cfg.num_workers, pin_memory=dl_cfg.pin_memory,
+        persistent_workers=persistent,
     )
     test_loader = DataLoader(
         test_dataset, batch_size=dl_cfg.batch_size, shuffle=False,
         num_workers=dl_cfg.num_workers, pin_memory=dl_cfg.pin_memory,
+        persistent_workers=persistent,
     )
     return train_loader, val_loader, test_loader
 

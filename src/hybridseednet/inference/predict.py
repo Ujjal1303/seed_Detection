@@ -14,7 +14,7 @@ import torch.nn.functional as F
 from PIL import Image
 
 from hybridseednet.data.datasets import build_transforms
-from hybridseednet.models.hybrid_seed_net import HybridSeedNet
+from hybridseednet.models.factory import build_model
 from hybridseednet.utils.config import load_config
 from hybridseednet.utils.logging_setup import setup_logging
 from hybridseednet.utils.seed import get_device
@@ -29,8 +29,13 @@ def predict_image(cfg, checkpoint_path: str, image_path: str, class_names: list[
     if isinstance(checkpoint, dict) and "class_names" in checkpoint:
         class_names = class_names or checkpoint["class_names"]
         state_dict = checkpoint["model_state_dict"]
+        # A checkpoint written by the shared protocol records which model produced
+        # it, so prediction does not silently depend on the config's model.name
+        # matching. Without it, fall back to the config.
+        model_name = checkpoint.get("model_name") or cfg.model.name
     else:
         state_dict = checkpoint
+        model_name = cfg.model.name
 
     if class_names is None:
         class_names = list(cfg.data.class_names) or None
@@ -40,8 +45,11 @@ def predict_image(cfg, checkpoint_path: str, image_path: str, class_names: list[
             "or set data.class_names in the config."
         )
 
-    model = HybridSeedNet.from_config(cfg, num_classes=len(class_names)).to(device)
-    model.load_state_dict(state_dict)
+    model = build_model(cfg, num_classes=len(class_names), model_name=model_name)
+    # Checkpoints are plain state dicts; strict loading means a config/architecture
+    # mismatch is reported here instead of producing confident nonsense later.
+    model.load_state_dict(state_dict, strict=True)
+    model = model.to(device)
     model.eval()
 
     _, val_test_transform = build_transforms(cfg)
@@ -53,6 +61,7 @@ def predict_image(cfg, checkpoint_path: str, image_path: str, class_names: list[
         probs = F.softmax(logits, dim=1).cpu().numpy()[0]
         pred = probs.argmax()
 
+    logger.info(f"Model           : {model_name}")
     logger.info(f"Predicted Class : {class_names[pred]}")
     logger.info(f"Confidence      : {probs[pred]*100:.2f}%")
     for name, p in sorted(zip(class_names, probs), key=lambda x: -x[1]):

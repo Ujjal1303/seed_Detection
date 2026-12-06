@@ -1,0 +1,147 @@
+# ==============================================================================
+# LEGACY (v1) PROTOCOL — reproduces the original experiment for a controlled
+# before/after leakage comparison.
+#
+#   Row-level stratified random split, no de-duplication, no group awareness.
+#   Numbers produced under this config are OPTIMISTIC and must never be reported
+#   as the headline result; they exist to quantify how much the leakage inflated
+#   accuracy. See docs/DATASET.md for the measured effect.
+#
+# Expected to FAIL the leakage audit: preprocessing will exit with code 2 unless
+# you pass:
+#   --set data.leaking.fail_on_leak=false
+# ==============================================================================
+
+seed: 42
+experiment_name: "legacy_random"
+
+data:
+  raw_csv: "dataset/dataset.csv"
+  raw_dir: "dataset"
+  processed_dir: "./dataset_processed_legacy"
+  img_size: 224
+
+  split_strategy: "legacy_random"
+
+  splits:
+    train: 0.8
+    val: 0.1
+    test: 0.1
+
+  cleaning:
+    # keep_all reproduces v1, which silently kept every one of the 70
+    # byte-identical duplicates that carry two conflicting labels.
+    duplicate_policy: "keep_all"
+
+  grouping:
+    max_frame_gap: 1
+    phash_merge_distance: 4
+
+  leaking:
+    phash_leak_distance: 4
+    # Audited and recorded, but non-fatal: the whole point of this config is to
+    # produce the contaminated split so the leak can be measured.
+    fail_on_leak: false
+
+  class_names: []
+
+dataloader:
+  batch_size: 32
+  num_workers: 8
+  pin_memory: true
+  drop_last: false
+  persistent_workers: true
+
+# v1 augmentation, kept verbatim so the comparison isolates the split, not the pipeline.
+augmentation:
+  use_randaugment: false
+  randaugment:
+    num_ops: 2
+    magnitude: 9
+  random_erasing_p: 0.0
+  erasing_scale: [0.02, 0.2]
+  horizontal_flip_p: 0.5
+  vertical_flip_p: 0.3
+  rotation_degrees: 30
+  color_jitter:
+    brightness: 0.3
+    contrast: 0.3
+    saturation: 0.2
+    hue: 0.1
+  grayscale_p: 0.1
+
+model:
+  name: "hybridseednet_v1"
+  pretrained: true
+  num_classes: null
+  backbone: "mobilenet_v2"
+  freeze_layers: 10
+  fusion:
+    enabled: false
+    channels: 256
+    gate_reduction: 8
+    gate_kernel: 7
+  pyramid:
+    enabled: false
+    channels: 256
+  global_branch:
+    enabled: false
+    channels: 256
+    num_blocks: 2
+  head:
+    use_dual_head: false
+    dropout1: 0.4
+    dropout2: 0.2
+  use_cbam: true
+  use_mish: true
+  label_smoothing: 0.0
+  v1:
+    cbam_reduction_ratio: 16
+    cbam_spatial_kernel: 7
+    dropout1: 0.4
+    dropout2: 0.2
+
+training:
+  device: "cuda"
+  seeds: [42]
+  max_epochs: 50            # v1 ran the full 50 epochs
+  lr_init: 5.0e-4
+  lr_finetune_factor: 0.1
+  unfreeze_epoch: 11
+  weight_decay: 0.01
+  grad_clip_norm: 1.0
+  patience: 15
+  use_class_weights: true
+  label_smoothing: 0.0
+  mixup_alpha: 0.0
+  scheduler:
+    type: "cosine_warm_restarts"
+    t0: 10
+    t_mult: 2
+    eta_min: 1.0e-6
+
+evaluation:
+  bootstrap_iterations: 2000
+  confidence_level: 0.95
+
+checkpoint:
+  dir: "./outputs/checkpoints_legacy"
+  best_weights_name: "best.pth"
+  full_checkpoint_name: "full.pth"
+  keep_epoch_checkpoints: 3   # per-epoch state for resuming; 0 disables
+  resume: true
+
+logging:
+  output_dir: "./outputs/legacy"
+  log_file: "train.log"
+
+figures:
+  dir: "./outputs/legacy/figures"
+  results_dir: "./outputs/legacy/results"
+  gradcam_dir: "./outputs/legacy/figures/gradcam"
+
+gradcam:
+  target_layer: "backbone.-1.0"
+  overlay_alpha: 0.6
+  method: "gradcam"
+  samples_per_class: 4

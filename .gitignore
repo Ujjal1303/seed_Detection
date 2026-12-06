@@ -9,6 +9,7 @@ venv/
 # Data & outputs — regenerated, not checked in
 dataset/
 dataset_processed/
+dataset_segmented/
 outputs/
 *.pth
 
